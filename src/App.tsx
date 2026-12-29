@@ -44,6 +44,7 @@ const I18N: Record<Language, Record<string, string>> = {
     listening: "Tinglayapman…", voiceUnsupported: "Bu brauzerda ovozli qidiruv ishlamaydi.", micError: "Mikrofonga ruxsat berilmadi.",
     sale: "Chegirma", onSale: "Sotuvda", loginHint: "Hisobingiz bormi?", signupHint: "Yangi kitobxonmisiz?",
     welcomeBack: "Yana ko‘rishganimizdan xursandmiz.", signInAction: "Kirish", verified: "Haqiqiy kataloglar",
+    demoCatalog: "Kitob xizmatlari hozir javob bermayapti. Namunaviy katalog ko‘rsatilmoqda.",
     minutes: "daqiqa o‘qish", books: "kitob", available: "kitob mavjud", footer: "Hikoyalar sizni kutmoqda.",
   },
   EN: {
@@ -71,6 +72,7 @@ const I18N: Record<Language, Record<string, string>> = {
     listening: "Listening…", voiceUnsupported: "Voice search isn't supported in this browser.", micError: "Microphone permission was denied.",
     sale: "Off", onSale: "On sale", loginHint: "Already have an account?", signupHint: "New around here?",
     welcomeBack: "Welcome back. Your next story awaits.", signInAction: "Sign in", verified: "Real-world catalogs",
+    demoCatalog: "The book services are not responding. Showing a demo catalogue.",
     minutes: "min read", books: "books", available: "available", footer: "Stories are waiting for you.",
   },
   RU: {
@@ -98,6 +100,7 @@ const I18N: Record<Language, Record<string, string>> = {
     listening: "Слушаю…", voiceUnsupported: "Голосовой поиск не поддерживается в этом браузере.", micError: "Нет доступа к микрофону.",
     sale: "Скидка", onSale: "Распродажа", loginHint: "Уже есть аккаунт?", signupHint: "Вы здесь впервые?",
     welcomeBack: "С возвращением. Вас ждёт новая история.", signInAction: "Войти", verified: "Настоящие каталоги",
+    demoCatalog: "Книжные сервисы сейчас недоступны. Показан демо-каталог.",
     minutes: "мин чтения", books: "книг", available: "в наличии", footer: "Истории ждут вас.",
   },
 };
@@ -144,6 +147,7 @@ export default function App() {
   const [language, setLanguage] = useState<Language>(() => readStorage(STORAGE.language, "UZ"));
   const [category, setCategory] = useState<BookCategory | "profile">("home");
   const [books, setBooks] = useState<Book[]>([]);
+  const [isDemo, setIsDemo] = useState(false);
   const [bookIndex, setBookIndex] = useState<Record<string, Book>>(() => Object.fromEntries(readStorage<Book[]>(STORAGE.catalog, []).map((book) => [book.id, book])));
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -197,8 +201,9 @@ export default function App() {
     setError("");
     fetchBooks(isSearch ? "search" : category === "profile" ? "home" : category, { query: isSearch ? debouncedSearch : undefined, signal: controller.signal, refresh: !isSearch && category === "home" && refreshKey > 0 })
       .then((result) => {
-        setBooks(result);
-        setBookIndex((current) => ({ ...current, ...Object.fromEntries(result.map((book) => [book.id, book])) }));
+        setBooks(result.books);
+        setIsDemo(result.isDemo);
+        setBookIndex((current) => ({ ...current, ...Object.fromEntries(result.books.map((book) => [book.id, book])) }));
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === "AbortError") return;
@@ -228,6 +233,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const syncProfile = () => setCategory((current) => window.location.pathname === "/profile" ? "profile" : current === "profile" ? "home" : current);
+    window.addEventListener("popstate", syncProfile);
+    return () => window.removeEventListener("popstate", syncProfile);
+  }, []);
+
+  useEffect(() => {
     if (!selectedBook) { setDetail(null); return; }
     const controller = new AbortController();
     setDetail(selectedBook);
@@ -252,7 +263,7 @@ export default function App() {
   const reviewList = reviews.filter((review) => review.bookId === detail?.id);
 
   const setPage = (page: BookCategory | "profile") => {
-    if (page !== "profile") setCategory(page);
+    setCategory(page);
     setSearch("");
     setSelectedBook(null);
     setMobileOpen(false);
@@ -267,6 +278,7 @@ export default function App() {
     if (user) return true;
     setToast(t.authRequired);
     setAuthMode("signin");
+    setCartOpen(false);
     setPage("profile");
     return false;
   };
@@ -446,7 +458,8 @@ export default function App() {
           ) : (
             <>
               {!debouncedSearch && category === "home" && heroBook && !loading && <Hero book={heroBook} t={t} onOpen={setSelectedBook} onShuffle={() => setRefreshKey((value) => value + 1)} />}
-              {!debouncedSearch && !loading && !error && books.length > 0 && <div className="section-lead"><div className="lead-icon"><ShieldCheck size={16} /></div><span>{t.verified}</span><span className="lead-divider" /><span>{books.length} {t.books}</span><span className="lead-right"><Headphones size={14} /> {t.authors}</span></div>}
+              {isDemo && !loading && !error && <div className="demo-notice" role="status"><CircleHelp size={17} /><span>{t.demoCatalog}</span><button className="text-button" onClick={() => setRefreshKey((value) => value + 1)}>{t.retry}<ArrowRight size={14} /></button></div>}
+              {!debouncedSearch && !loading && !error && !isDemo && books.length > 0 && <div className="section-lead"><div className="lead-icon"><ShieldCheck size={16} /></div><span>{t.verified}</span><span className="lead-divider" /><span>{books.length} {t.books}</span><span className="lead-right"><Headphones size={14} /> {t.authors}</span></div>}
               <section className="catalog-section">
                 <div className="section-heading">
                   <div><div className="eyebrow"><span className="eyebrow-dot" />{debouncedSearch ? t.searchResults : category === "home" ? t.handpicked : t.popular}</div><h2>{title}</h2></div>

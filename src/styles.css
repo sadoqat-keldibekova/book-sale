@@ -221,6 +221,9 @@ button { cursor: pointer; }
 .compact-grid .book-cover-wrap { aspect-ratio: .8; }
 .compact-grid .book-title { font-size: 11px; }
 .compact-grid .book-author { font-size: 9px; }
+.demo-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 20px 0; padding: 12px 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--accent-soft); font-size: 12px; }
+.demo-notice svg { flex: 0 0 auto; }
+.demo-notice .text-button { margin-left: auto; }
 .muted-empty { color: var(--muted); font-size: 11px; }
 .order-row { display: flex; align-items: center; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .order-check { display: grid; width: 29px; height: 29px; place-items: center; border-radius: 50%; background: #e7eee2; color: #607654; }
