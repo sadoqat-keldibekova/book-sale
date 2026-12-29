@@ -17,7 +17,12 @@ export interface Book {
   price: number;
   originalPrice: number;
   stock: number;
-  source: "openlibrary" | "google";
+  source: "openlibrary" | "google" | "demo";
+}
+
+export interface CatalogResult {
+  books: Book[];
+  isDemo: boolean;
 }
 
 export interface Review {

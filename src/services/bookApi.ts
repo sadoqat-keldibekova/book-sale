@@ -1,11 +1,16 @@
-import type { Book, BookCategory } from "../types/book";
+import { getDemoBookById, getDemoBooks } from "../data/demoBooks";
+import type { Book, BookCategory, CatalogResult } from "../types/book";
 
 const OPEN_LIBRARY_URL = (import.meta.env.VITE_OPENLIBRARY_API_URL || "https://openlibrary.org").replace(/\/$/, "");
 const GOOGLE_BOOKS_URL = (import.meta.env.VITE_GOOGLE_BOOKS_API_URL || "https://www.googleapis.com/books/v1").replace(/\/$/, "");
 const GOOGLE_BOOKS_KEY = import.meta.env.VITE_BOOK_API_KEY;
 const CACHE_TTL = 5 * 60 * 1000;
+const REQUEST_TIMEOUT = 8000;
 const cache = new Map<string, { expiresAt: number; books: Book[] }>();
-const inFlight = new Map<string, Promise<Book[]>>();
+const inFlight = new Map<string, Promise<CatalogResult>>();
+
+// Errors that a second attempt will not fix, such as a used-up quota or a timeout.
+class FinalRequestError extends Error {}
 
 const QUERIES: Record<Exclude<BookCategory, "home" | "top" | "search">, string> = {
   uzbek: "Abdulla Qodiriy OR Cho‘lpon OR Alisher Navoiy OR Oybek OR O‘tkir Hoshimov OR Chingiz Aytmatov",
@@ -89,15 +94,28 @@ export function normalizeGoogleBook(item: Record<string, unknown>): Book | null 
 }
 
 async function fetchJson(url: string, signal?: AbortSignal, attempt = 0): Promise<unknown> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  signal?.addEventListener("abort", cancel);
+  const timer = setTimeout(() => { timedOut = true; cancel(); }, REQUEST_TIMEOUT);
   try {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error(`Book service returned ${response.status}`);
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      const message = `Book service returned ${response.status}`;
+      throw response.status < 500 ? new FinalRequestError(message) : new Error(message);
+    }
     return await response.json();
   } catch (error) {
-    if (signal?.aborted || attempt >= 2) throw error;
-    await new Promise((resolve) => window.setTimeout(resolve, 250 * (attempt + 1)));
-    return fetchJson(url, signal, attempt + 1);
+    if (timedOut) throw new FinalRequestError("Book service took too long to respond");
+    if (signal?.aborted || error instanceof FinalRequestError || attempt >= 2) throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
+  await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+  return fetchJson(url, signal, attempt + 1);
 }
 
 function googleUrl(query: string, limit: number): string {
@@ -133,12 +151,12 @@ function dedupe(books: Book[]): Book[] {
   });
 }
 
-export async function fetchBooks(category: BookCategory, options: { query?: string; signal?: AbortSignal; refresh?: boolean } = {}): Promise<Book[]> {
+export async function fetchBooks(category: BookCategory, options: { query?: string; signal?: AbortSignal; refresh?: boolean } = {}): Promise<CatalogResult> {
   const query = options.query?.trim();
   const normalizedCategory = category === "search" ? "search" : category;
   const cacheKey = `${normalizedCategory}:${query || ""}`;
   const cached = cache.get(cacheKey);
-  if (!options.refresh && cached && cached.expiresAt > Date.now()) return cached.books;
+  if (!options.refresh && cached && cached.expiresAt > Date.now()) return { books: cached.books, isDemo: false };
   const pending = inFlight.get(cacheKey);
   if (pending && !options.signal) return pending;
 
@@ -155,10 +173,8 @@ export async function fetchBooks(category: BookCategory, options: { query?: stri
     ]);
     const books = dedupe(requests.flatMap((result) => result.status === "fulfilled" ? result.value : []));
     if (options.signal?.aborted) throw new DOMException("Request aborted", "AbortError");
-    if (books.length === 0) {
-      const failures = requests.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (failures.length === requests.length) throw new Error("Unable to reach the book catalogs. Please check your connection and try again.");
-    }
+    // Not cached, so the next request tries the live services again.
+    if (requests.every((result) => result.status === "rejected")) return { books: getDemoBooks(category, query), isDemo: true };
     if (category === "top") books.sort((a, b) => (b.rating || 0) * Math.log1p(b.ratingsCount || 0) - (a.rating || 0) * Math.log1p(a.ratingsCount || 0));
     if (category === "home") {
       for (let i = books.length - 1; i > 0; i -= 1) {
@@ -167,7 +183,7 @@ export async function fetchBooks(category: BookCategory, options: { query?: stri
       }
     }
     cache.set(cacheKey, { books, expiresAt: Date.now() + CACHE_TTL });
-    return books;
+    return { books, isDemo: false };
   })();
   if (!options.signal) inFlight.set(cacheKey, request);
   try {
@@ -178,6 +194,7 @@ export async function fetchBooks(category: BookCategory, options: { query?: stri
 }
 
 export async function fetchBookDetails(book: Book, signal?: AbortSignal): Promise<Book> {
+  if (book.source === "demo") return book;
   try {
     if (book.source === "google") {
       const item = await fetchJson(`${GOOGLE_BOOKS_URL}/volumes/${encodeURIComponent(book.id.slice(3))}${GOOGLE_BOOKS_KEY ? `?key=${encodeURIComponent(GOOGLE_BOOKS_KEY)}` : ""}`, signal) as Record<string, unknown>;
@@ -202,6 +219,7 @@ export async function fetchBookDetails(book: Book, signal?: AbortSignal): Promis
 export async function fetchBookById(id: string, signal?: AbortSignal): Promise<Book | null> {
   const [source, ...parts] = id.split(":");
   const key = parts.join(":");
+  if (source === "demo") return getDemoBookById(id);
   if (!key || (source !== "ol" && source !== "gb")) return null;
   if (source === "gb") {
     const item = await fetchJson(`${GOOGLE_BOOKS_URL}/volumes/${encodeURIComponent(key)}${GOOGLE_BOOKS_KEY ? `?key=${encodeURIComponent(GOOGLE_BOOKS_KEY)}` : ""}`, signal) as Record<string, unknown>;
